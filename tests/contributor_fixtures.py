@@ -27,7 +27,7 @@ def commit(repo: Path):
                     'commit', '-m', 'synthetic fixture'], check=True, capture_output=True)
 
 
-def build_source_repo(destination: Path):
+def build_source_repo(destination: Path, *, private=False):
     """Create and commit models/test/recipes/test-recipe under ``destination``."""
     repo = destination / 'repo'
     repo.mkdir(parents=True)
@@ -58,6 +58,11 @@ def build_source_repo(destination: Path):
                                'securityContext': {'runAsUser': 65534, 'runAsNonRoot': True}, 'containers': [server]}}}}
     manifest = root / 'manifests/vllm-v0.24.0/deployment.yaml'
     manifest.parent.mkdir(parents=True)
+    if private:
+        recipe['serving'].pop('image')
+        recipe['serving'].update(image_visibility='private', image_env='RHOAI_36_RC_IMAGE')
+        server['image'] = 'private.invalid/runtime:RHOAI_36_RC_IMAGE'
+        (root / 'recipe.yaml').write_text(yaml.safe_dump(recipe))
     manifest.write_text(yaml.safe_dump(deployment))
     subprocess.run(['git', '-C', str(repo), 'init'], check=True, capture_output=True)
     commit(repo)

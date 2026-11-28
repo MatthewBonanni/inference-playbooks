@@ -558,17 +558,18 @@ function renderBenchmark(entry) {
 
     // Distinct runs/workloads are not points on one performance curve.
     for (const item of items) {
+      const runSection = node('section', null, 'benchmark-run');
+      if (item.run.environment?.image_visibility === 'private') {
+        runSection.append(node('p', 'Results collected using a private pre-release image. Image identity is withheld.', 'evidence-qualification'));
+      }
       const sweep = item.result.sweep;
       if (Array.isArray(sweep) && sweep.length > 0) {
         const completeness = item.run.forge?.completeness || item.result.completeness;
-        section.append(node('h3', `${item.run.run_id}${completeness ? ` · ${completeness}` : ''}`));
-        section.append(renderSweepCharts([...sweep].sort((a, b) => a.concurrency - b.concurrency), completeness));
+        runSection.append(node('h3', `${item.run.run_id}${completeness ? ` · ${completeness}` : ''}`));
+        runSection.append(renderSweepCharts([...sweep].sort((a, b) => a.concurrency - b.concurrency), completeness));
       }
-    }
-
-    // Collapsible run details for each evidence item
-    for (const item of items) {
-      section.append(renderEvidenceDetail(item, entry));
+      runSection.append(renderEvidenceDetail(item, entry));
+      section.append(runSection);
     }
 
     panel.append(section);

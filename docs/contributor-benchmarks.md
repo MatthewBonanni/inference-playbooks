@@ -167,10 +167,10 @@ gemma-output-001/
 your approved delivery channel. See [privacy and review](#privacy-and-review).
 
 For `run.sh`, exit code **0** means success; **1** means an unsuccessful attempt.
-The printed JSON and bundle `outcome` distinguish `failed`, `interrupted`, and
-`collection-failed`. Inspect `private-diagnostics/` locally on failure. Failed
-bundles are diagnostic-only and cannot be imported as successful evidence.
-Very early failures or an uncatchable kill may produce no archive.
+The printed JSON and local progress `outcome` distinguish `failed`, `interrupted`,
+and `collection-failed`. Inspect `private-diagnostics/` locally on failure.
+Unsuccessful attempts produce no evidence archive; rejected inputs and captures
+are never packaged as a fallback. Historical failed bundles remain non-importable.
 
 **For another attempt, prepare a fresh package/run ID and use a new output
 directory.** Keep each attempt separate. After a crash, ask your administrator
@@ -410,12 +410,17 @@ Private diagnostics, console logs, and HTML reports can contain cluster endpoint
 or identifying details. Keep them local. Never publish credentials, private
 prompts/responses, host identifiers, or arbitrary resource/log dumps as evidence.
 
-Native JSON exports retain numeric metrics but remove recognized host-identity
+Public-image native JSON exports retain numeric metrics but remove recognized host-identity
 fields and replace the generated private endpoint with `${ENDPOINT}`.
 `runtime.json` records original/export checksums and redacted paths; these are
 sanitized exports, not byte-identical originals. **Detected prohibited fields or
 patterns block collection; unrecognized sensitive content may remain, so review
 is required.** Contributor-controlled evidence is not independent attestation.
+
+Private-image exports instead construct a typed `private-metrics-v1` projection
+with explicit omissions and original/export checksums. They contain supported
+measurements rather than the complete raw report. See the
+[private evidence contract](private-images.md#prepare-and-execute).
 
 ### Local HTML reports
 
@@ -473,6 +478,10 @@ then runs the real maintainer importer's dry-run plan against that exact archive
 and committed revision. The archive the container wrote is what import
 validates; nothing is imported inside the image. Repeat with
 `--workload aiperf-smoke` for the second harness.
+
+Repeat both harnesses with `--private` to exercise synthetic private binding,
+in-memory injection, diagnostic omission, typed metric export and actual maintainer
+intake. No registry or cluster access is used by these smoke workloads.
 
 Runtime execution is frozen to the image ID resolved once from `--image`, so a
 tag retarget cannot change what ran. The request's `runner_image` records a
@@ -1001,3 +1010,8 @@ for replay, repeat imports, and optional S3 retention.
 
 For other supported resource kinds, AIPerf, cleanup guarantees, and current
 limitations, use the [portable contributor benchmark reference](#reference).
+## Private serving images
+
+For RC benchmarks whose image identity cannot be published, use the
+[private image workflow](private-images.md). It requires the updated runner;
+do not place private image values in package inputs or share private diagnostics.

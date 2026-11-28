@@ -46,18 +46,24 @@ if EXPECTED_ARCH:
     assert subprocess.run(['oc', 'version', '--client'], capture_output=True).returncode == 0, \
         'bundled oc cannot run in this image userland'
 
-
 def run(request, inputs, output, manifest, tool):
     """Execute the real Forge flow against one synthetic serving deployment."""
+    from private_images import request_binding
+    binding = request_binding(request, {'inputs/' + name: (inputs / name).read_bytes() for name in request['inputs']})
+    private = binding.get('image_visibility') == 'private'
+    secret = request['harness_image'].split('/', 1)[0] + '/internal/runtime:secret-rc2'
+    if private:
+        os.environ[binding['image_env']] = secret
     state, actions = {}, []
 
     def forge_oc(*args, **kwargs):
         actions.append(args)
         if args[0] == 'create':
             document = json.loads(kwargs['input_text'])
-            assert document['kind'] == manifest['kind']
-            assert document['metadata']['name'] == manifest['metadata']['name']
-            assert document['metadata']['namespace'] == 'benchmark'
+            expected = copy.deepcopy(manifest)
+            if private:
+                expected['spec']['template']['spec']['containers'][0]['image'] = secret
+            assert document == {**expected, 'metadata': {**manifest['metadata'], 'namespace': 'benchmark'}}
             assert '--raw=/apis/apps/v1/namespaces/benchmark/deployments' in args
             document['metadata']['uid'] = 'fixture-deployment-uid'
             state['deployment'] = document
@@ -99,6 +105,7 @@ def run(request, inputs, output, manifest, tool):
             target = env.ARTIFACT_DIR / '001__run_aiperf_benchmark/artifacts/aiperf/profile_export_aiperf.json'
             target.parent.mkdir(parents=True)
             target.write_bytes(json_bytes({
+                **({'diagnostics': secret} if private else {}),
                 'request_count': {'avg': 10, 'unit': 'requests'},
                 'error_request_count': {'avg': 0, 'unit': 'requests'},
                 'request_throughput': {'avg': 5.0, 'unit': 'requests/sec'},
@@ -121,12 +128,13 @@ def run(request, inputs, output, manifest, tool):
                                 'request_totals': {'successful': 100, 'errored': 0}},
                             'scheduler': {'strategy': {'streams': concurrency}},
                             'scheduler_metrics': {'start_time': 1000.0, 'end_time': 1060.0}})
-        target.write_bytes(json_bytes({'benchmarks': records, 'metadata': {'guidellm_version': '0.7.4'},
+        target.write_bytes(json_bytes({**({'diagnostics': secret} if private else {}),
+                                       'benchmarks': records, 'metadata': {'guidellm_version': '0.7.4'},
                                        'args': {'data': [{'prompt_tokens': 1000, 'output_tokens': 1000}]}}))
 
     original_instrument = runner.instrument
 
-    def instrument(phase, *args):
+    def instrument(phase, *args, **kwargs):
         phase.oc = forge_oc
         phase.oc_get_json = get_json
         phase.wait_recipe.oc = forge_oc
@@ -134,7 +142,7 @@ def run(request, inputs, output, manifest, tool):
         phase.run_guidellm_benchmark.run = benchmark
         from projects.aiperf.toolbox.run_aiperf_benchmark import main as aiperf
         aiperf.run = benchmark
-        original_instrument(phase, *args)
+        original_instrument(phase, *args, **kwargs)
 
     runner.instrument = instrument
     runner.admission_probe = lambda pod: pod
@@ -148,6 +156,20 @@ def run(request, inputs, output, manifest, tool):
     progress = json_load((output / 'progress.json').read_bytes())
     assert progress['stage'] == 'finished' and progress['outcome'] == 'succeeded'
     assert progress['serving_ready_containers'] == 1
+    archive = output / 'evidence.tar.gz'
+    envelope, files = read_archive(archive, checksum(archive.read_bytes()))
+    assert 'progress.json' not in files, 'local progress must not enter evidence payloads'
+    assert envelope['outcome'] == 'succeeded'
+    if private:
+        from private_images import assert_no_private_tokens, private_tokens
+        assert_no_private_tokens(files, private_tokens(
+            secret, ['sha256:' + 'c' * 64], public_images=[request['harness_image']]))
+        runtime = json.loads(files['runtime.json'])
+        assert runtime['image_visibility'] == 'private'
+        assert runtime['pods_before']['items'][0]['status']['containerStatuses'][0]['imageID'] == 'private'
+        assert secret in (output / 'private-diagnostics/runtime-private.json').read_text()
+    assert json.loads(files['result.json'])['completeness'] == 'smoke'
+    assert len(json.loads(files['runtime.json'])['pods_before']['items']) == 1
     assert any(action[0] == 'delete' for action in actions), 'Forge finalizers did not run'
     assert state['deleted'] and not any(action[0] == 'apply' for action in actions)
     return output / 'evidence.tar.gz'

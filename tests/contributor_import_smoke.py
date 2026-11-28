@@ -157,6 +157,7 @@ def main():
     parser.add_argument('--arch', required=True, choices=('amd64', 'arm64'),
                         help='expected image architecture; checked inside the container')
     parser.add_argument('--engine', help='container engine binary (default: CONTAINER_ENGINE or podman/docker)')
+    parser.add_argument('--private', action='store_true', help='exercise synthetic private-image evidence')
     args = parser.parse_args()
     engine = engine_name(args.engine)
     runtime_image = immutable_image_id(engine, args.image)
@@ -164,7 +165,7 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix='contributor-import-') as temporary:
         work = Path(temporary)
-        repo, root, _ = build_source_repo(work)
+        repo, root, _ = build_source_repo(work, private=args.private)
         package = work / 'package'
         request = prepare(repo, 'models/test/recipes/test-recipe/recipe.yaml', 'vllm', 'v0.24.0',
                           args.workload, reference, HARNESS_IMAGES[args.workload], package)
@@ -206,7 +207,7 @@ def main():
         assert not (root / 'results').exists(), 'dry-run import wrote results'
         assert recipe_path.read_bytes() == original_recipe, 'dry-run import modified the recipe'
 
-    print(json.dumps({'workload': args.workload, 'harness': workload['harness'], 'arch': args.arch,
+    print(json.dumps({'workload': args.workload, 'private': args.private, 'harness': workload['harness'], 'arch': args.arch,
                       'engine': os.path.basename(engine), 'run_id': run_id,
                       'completeness': report['completeness'], 'runtime_image': runtime_image,
                       'request_runner_image': reference, 'runner_image_source': attribution,
