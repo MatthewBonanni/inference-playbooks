@@ -17,6 +17,7 @@ from render import (
     TEMPLATE_MAP,
     build_template_context,
     merge_overrides,
+    pd_problems,
     render_template,
     run_kustomize,
     sanitize_name,
@@ -581,6 +582,72 @@ class KustomizeOverlayTests(unittest.TestCase):
             actual = yaml.safe_load(run_kustomize(yaml.safe_dump(base), directory))
         base["spec"]["template"]["containers"][0]["image"] = replacement
         self.assertEqual(actual, base)
+
+
+class TestPrefillDecode(unittest.TestCase):
+    KV = '{"kv_connector":"NixlConnector","kv_role":"kv_both"}'
+
+    def pd_recipe(self):
+        kv = [{"flag": "--kv-transfer-config", "value": self.KV, "required": True, "why": "NIXL KV transfer."}]
+        return make_recipe(
+            stack="rhoai", version="3.5", tp=4,
+            router={"strategy": "prefill-decode"},
+            prefill={"parallelism": {"mode": "tp", "tp": 2}, "replicas": 2, "args": kv},
+            decode={"args": kv},
+        )
+
+    def test_rhoai_pd_selects_llmisvc_pd(self):
+        self.assertEqual(select_template("rhoai", "pd"), "rhoai/llmisvc-pd.yaml.j2")
+
+    def test_vllm_pd_has_no_template(self):
+        with self.assertRaises(ValueError):
+            select_template("vllm", "pd")
+
+    def test_pd_renders_prefill_decode_and_llm_d_router(self):
+        context = build_template_context(self.pd_recipe(), {}, None)
+        parsed = yaml.safe_load(render_template("rhoai/llmisvc-pd.yaml.j2", context))
+        spec = parsed["spec"]
+        self.assertEqual(spec["parallelism"]["tensor"], 4)
+        self.assertEqual(spec["replicas"], 1)
+        self.assertEqual(spec["prefill"]["parallelism"]["tensor"], 2)
+        self.assertEqual(spec["prefill"]["replicas"], 2)
+        self.assertEqual(spec["router"], {"scheduler": {}, "route": {}, "gateway": {}})
+        gpus = spec["prefill"]["template"]["containers"][0]["resources"]["limits"]["nvidia.com/gpu"]
+        self.assertEqual(gpus, "2")
+
+    def test_pd_passes_the_recipe_router_config_through(self):
+        recipe = self.pd_recipe()
+        scheduler = {"config": {"ref": {"name": "epp", "key": "config.yaml"}}}
+        recipe["serving"]["router"]["scheduler"] = scheduler
+        context = build_template_context(recipe, {}, None)
+        router = yaml.safe_load(render_template("rhoai/llmisvc-pd.yaml.j2", context))["spec"]["router"]
+        self.assertEqual(router, {"scheduler": scheduler, "route": {}, "gateway": {}})
+
+    def test_pd_refuses_what_the_template_cannot_render(self):
+        serving = self.pd_recipe()["serving"]
+        self.assertEqual(pd_problems(serving), [])
+        pp = {**serving, "prefill": {**serving["prefill"], "parallelism": {"mode": "tp+pp", "tp": 2, "pp": 2}}}
+        self.assertEqual(pd_problems(pp), ["P/D role prefill has pp=2; P/D roles render tensor parallelism only"])
+        dp = {**serving, "parallelism": {"mode": "dp", "dp": 2}}
+        self.assertEqual(pd_problems(dp), ["P/D role decode has dp=2; P/D roles render tensor parallelism only"])
+        values = {**serving, "router": {"strategy": "prefill-decode", "values": "config/router.values.yaml"}}
+        self.assertEqual(len(pd_problems(values)), 1)
+
+    def test_pd_env_values_keep_their_quotes(self):
+        recipe = self.pd_recipe()
+        recipe["serving"]["env"] = [{"name": "GREETING", "value": 'say "hi" \\ bye'}]
+        context = build_template_context(recipe, {}, None)
+        spec = yaml.safe_load(render_template("rhoai/llmisvc-pd.yaml.j2", context))["spec"]
+        env = {e["name"]: e.get("value") for e in spec["template"]["containers"][0]["env"]}
+        self.assertEqual(env["GREETING"], 'say "hi" \\ bye')
+
+    def test_pd_json_args_survive_the_controller_eval(self):
+        context = build_template_context(self.pd_recipe(), {}, None)
+        spec = yaml.safe_load(render_template("rhoai/llmisvc-pd.yaml.j2", context))["spec"]
+        for template in (spec["template"], spec["prefill"]["template"]):
+            env = {e["name"]: e.get("value") for e in template["containers"][0]["env"]}
+            words = shlex.split(env["VLLM_ADDITIONAL_ARGS"])
+            self.assertEqual(json.loads(words[words.index("--kv-transfer-config") + 1]), json.loads(self.KV))
 
 
 if __name__ == "__main__":
