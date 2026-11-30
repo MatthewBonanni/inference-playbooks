@@ -212,24 +212,23 @@ class BuildContextTests(unittest.TestCase):
 class RenderTemplateTests(unittest.TestCase):
     """Test actual Jinja2 template rendering."""
 
-    def test_shell_quoted_json_override_survives_args_env_rendering(self):
+    def test_json_args_survive_the_controller_eval(self):
         payload = json.dumps({"label": "a b's", "enabled": True})
-        flag = "--example-options"
-        merged = merge_overrides(
-            {"args": [{"flag": flag, "value": payload}]},
-            {"args": [{"flag": flag, "value": shlex.quote(payload)}]},
+        args = [{"flag": "--example-options", "value": payload}, {"flag": "--enforce-eager"}]
+        cases = (
+            ("rhoai/llmisvc.yaml.j2", make_recipe(stack="rhoai", version="3.5", args=args),
+             lambda spec: [spec["template"]]),
+            ("rhoai/llmisvc-pp.yaml.j2",
+             make_recipe(stack="rhoai", version="3.5", mode="tp+pp", tp=8, pp=2, args=args),
+             lambda spec: [spec["template"], spec["worker"]]),
         )
-        context = {
-            "name": "example-service", "model": "example/model",
-            "pvc_name": "example-cache", "replicas": 1, "tp": 2,
-            "gpu_count": 2,
-            "resources": {"requests": {}, "limits": {}}, "port": 8000,
-            "env": [], "args": merged["args"],
-        }
-        parsed = yaml.safe_load(render_template("rhoai/llmisvc.yaml.j2", context))
-        env = parsed["spec"]["template"]["containers"][0]["env"]
-        args_env = next(item["value"] for item in env if item["name"] == "VLLM_ADDITIONAL_ARGS")
-        self.assertEqual(shlex.split(args_env), [flag, payload])
+        for template, recipe, pods in cases:
+            spec = yaml.safe_load(render_template(template, build_template_context(recipe, {}, None)))["spec"]
+            for pod in pods(spec):
+                env = {e["name"]: e.get("value") for e in pod["containers"][0]["env"]}
+                words = shlex.split(env["VLLM_ADDITIONAL_ARGS"])
+                self.assertEqual(words[words.index("--example-options") + 1], payload, template)
+                self.assertIn("--enforce-eager", words, template)
 
     def test_vllm_deployment_renders(self):
         recipe = make_recipe(tp=1)
