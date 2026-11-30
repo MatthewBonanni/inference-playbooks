@@ -583,5 +583,45 @@ class KustomizeOverlayTests(unittest.TestCase):
         self.assertEqual(actual, base)
 
 
+class TestPrefillDecode(unittest.TestCase):
+    KV = '{"kv_connector":"NixlConnector","kv_role":"kv_both"}'
+
+    def pd_recipe(self):
+        kv = [{"flag": "--kv-transfer-config", "value": self.KV, "required": True, "why": "NIXL KV transfer."}]
+        return make_recipe(
+            stack="rhoai", version="3.5", tp=4,
+            router={"strategy": "prefill-decode"},
+            prefill={"parallelism": {"mode": "tp", "tp": 2}, "replicas": 2, "args": kv},
+            decode={"args": kv},
+        )
+
+    def test_rhoai_pd_selects_llmisvc_pd(self):
+        self.assertEqual(select_template("rhoai", "pd"), "rhoai/llmisvc-pd.yaml.j2")
+
+    def test_vllm_pd_has_no_template(self):
+        with self.assertRaises(ValueError):
+            select_template("vllm", "pd")
+
+    def test_pd_renders_prefill_decode_and_llm_d_router(self):
+        context = build_template_context(self.pd_recipe(), {}, None)
+        parsed = yaml.safe_load(render_template("rhoai/llmisvc-pd.yaml.j2", context))
+        spec = parsed["spec"]
+        self.assertEqual(spec["parallelism"]["tensor"], 4)
+        self.assertEqual(spec["replicas"], 1)
+        self.assertEqual(spec["prefill"]["parallelism"]["tensor"], 2)
+        self.assertEqual(spec["prefill"]["replicas"], 2)
+        self.assertEqual(spec["router"], {"scheduler": {}, "route": {}, "gateway": {}})
+        gpus = spec["prefill"]["template"]["containers"][0]["resources"]["limits"]["nvidia.com/gpu"]
+        self.assertEqual(gpus, "2")
+
+    def test_pd_json_args_survive_the_controller_eval(self):
+        context = build_template_context(self.pd_recipe(), {}, None)
+        spec = yaml.safe_load(render_template("rhoai/llmisvc-pd.yaml.j2", context))["spec"]
+        for template in (spec["template"], spec["prefill"]["template"]):
+            env = {e["name"]: e.get("value") for e in template["containers"][0]["env"]}
+            words = shlex.split(env["VLLM_ADDITIONAL_ARGS"])
+            self.assertEqual(json.loads(words[words.index("--kv-transfer-config") + 1]), json.loads(self.KV))
+
+
 if __name__ == "__main__":
     unittest.main()
