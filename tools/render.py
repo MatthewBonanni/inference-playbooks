@@ -99,6 +99,20 @@ def role_context(serving: dict, role_name: str, constraints_flags: tuple[list[di
     return {"args": args, "tp": tp, "gpu_count": tp * dp, "replicas": role.get("replicas", 1)}
 
 
+def pd_problems(serving: dict) -> list[str]:
+    """What a P/D recipe asks for that the LLMInferenceService template cannot render."""
+    problems = []
+    for name in ("prefill", "decode"):
+        parallelism = (serving.get(name) or {}).get("parallelism") or serving["parallelism"]
+        for key in ("pp", "dp"):
+            if parallelism.get(key, 1) > 1:
+                problems.append(f"P/D role {name} has {key}={parallelism[key]}; P/D roles render tensor parallelism only")
+    if serving.get("router", {}).get("values"):
+        problems.append("router.values configures the standalone llm-d router; "
+                        "an LLMInferenceService takes router.scheduler, router.route and router.gateway")
+    return problems
+
+
 def select_template(stack: str, mode: str) -> str:
     """Select template path from (platform.stack, parallelism.mode)."""
     key = (stack, mode)
@@ -457,6 +471,9 @@ def render_recipe(
             template_path = select_template(stack, mode)
         except ValueError as exc:
             errors.append(str(exc))
+            continue
+        if mode == "pd" and (problems := pd_problems(effective_serving)):
+            errors.extend(f"{recipe_path}: [{stack}-{version}] {p}" for p in problems)
             continue
 
         context = build_template_context(effective_recipe, model, constraints, platform_entry)

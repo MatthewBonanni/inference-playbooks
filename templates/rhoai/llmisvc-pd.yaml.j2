@@ -20,7 +20,7 @@
 {% for e in env %}
 {% if e.value is defined %}
           - name: {{ e.name }}
-            value: "{{ e.value }}"
+            value: {{ e.value | string | tojson }}
 {% elif e.value_from is defined %}
           - name: {{ e.name }}
             valueFrom: {{ e.value_from | tojson }}
@@ -73,6 +73,6 @@ spec:
     template:
 {{ role_template(roles.prefill) | indent(2, true) }}
   router:
-    scheduler: {}
-    route: {}
-    gateway: {}
+    scheduler: {{ router.scheduler | default({}) | tojson }}
+    route: {{ router.route | default({}) | tojson }}
+    gateway: {{ router.gateway | default({}) | tojson }}

@@ -17,6 +17,7 @@ from render import (
     TEMPLATE_MAP,
     build_template_context,
     merge_overrides,
+    pd_problems,
     render_template,
     run_kustomize,
     sanitize_name,
@@ -613,6 +614,32 @@ class TestPrefillDecode(unittest.TestCase):
         self.assertEqual(spec["router"], {"scheduler": {}, "route": {}, "gateway": {}})
         gpus = spec["prefill"]["template"]["containers"][0]["resources"]["limits"]["nvidia.com/gpu"]
         self.assertEqual(gpus, "2")
+
+    def test_pd_passes_the_recipe_router_config_through(self):
+        recipe = self.pd_recipe()
+        scheduler = {"config": {"ref": {"name": "epp", "key": "config.yaml"}}}
+        recipe["serving"]["router"]["scheduler"] = scheduler
+        context = build_template_context(recipe, {}, None)
+        router = yaml.safe_load(render_template("rhoai/llmisvc-pd.yaml.j2", context))["spec"]["router"]
+        self.assertEqual(router, {"scheduler": scheduler, "route": {}, "gateway": {}})
+
+    def test_pd_refuses_what_the_template_cannot_render(self):
+        serving = self.pd_recipe()["serving"]
+        self.assertEqual(pd_problems(serving), [])
+        pp = {**serving, "prefill": {**serving["prefill"], "parallelism": {"mode": "tp+pp", "tp": 2, "pp": 2}}}
+        self.assertEqual(pd_problems(pp), ["P/D role prefill has pp=2; P/D roles render tensor parallelism only"])
+        dp = {**serving, "parallelism": {"mode": "dp", "dp": 2}}
+        self.assertEqual(pd_problems(dp), ["P/D role decode has dp=2; P/D roles render tensor parallelism only"])
+        values = {**serving, "router": {"strategy": "prefill-decode", "values": "config/router.values.yaml"}}
+        self.assertEqual(len(pd_problems(values)), 1)
+
+    def test_pd_env_values_keep_their_quotes(self):
+        recipe = self.pd_recipe()
+        recipe["serving"]["env"] = [{"name": "GREETING", "value": 'say "hi" \\ bye'}]
+        context = build_template_context(recipe, {}, None)
+        spec = yaml.safe_load(render_template("rhoai/llmisvc-pd.yaml.j2", context))["spec"]
+        env = {e["name"]: e.get("value") for e in spec["template"]["containers"][0]["env"]}
+        self.assertEqual(env["GREETING"], 'say "hi" \\ bye')
 
     def test_pd_json_args_survive_the_controller_eval(self):
         context = build_template_context(self.pd_recipe(), {}, None)

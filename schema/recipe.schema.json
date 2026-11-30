@@ -220,7 +220,10 @@
           "type": "object",
           "properties": {
             "strategy": {"type": "string"},
-            "values": {"type": "string", "pattern": "^config/.*\\.ya?ml$"}
+            "values": {"type": "string", "pattern": "^config/.*\\.ya?ml$"},
+            "scheduler": {"type": "object", "description": "RHOAI P/D: the LLMInferenceService spec.router.scheduler, as given."},
+            "route": {"type": "object", "description": "RHOAI P/D: the LLMInferenceService spec.router.route, as given."},
+            "gateway": {"type": "object", "description": "RHOAI P/D: the LLMInferenceService spec.router.gateway, as given."}
           }
         },
         "args": {
