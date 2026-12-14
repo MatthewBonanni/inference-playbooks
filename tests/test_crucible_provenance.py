@@ -23,6 +23,8 @@ def test_a_run_may_record_the_crucible_run_that_produced_it():
     {"playbook": "recipe-port"},
     {"run_id": "r1", "playbook": "recipe-port", "url": "https://crucible.example/runs/r1"},
     {"run_id": "has space", "playbook": "recipe-port"},
+    {"run_id": "r1\n", "playbook": "recipe-port"},
+    {"run_id": "r1", "playbook": "recipe-port\n"},
 ])
 def test_a_crucible_block_carries_exactly_a_run_id_and_playbook(block):
     with pytest.raises(jsonschema.ValidationError):
